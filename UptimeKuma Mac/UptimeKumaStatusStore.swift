@@ -184,7 +184,7 @@ final class UptimeKumaStatusStore: ObservableObject {
     }
 
     var addMonitorURL: URL? {
-        guard connectionMode == .privateServer else { return nil }
+        guard provider == .uptimeKuma, connectionMode == .privateServer else { return nil }
         return makeWebAppURL(fragment: "/add")
     }
 
