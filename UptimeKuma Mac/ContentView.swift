@@ -68,7 +68,7 @@ struct ContentView: View {
 
     private var header: some View {
         HStack {
-            Text("Uptime Kuma")
+            Text(store.headerTitle)
                 .font(.headline)
                 .foregroundStyle(.primary)
             Spacer()
