@@ -124,8 +124,8 @@ final class UptimeKumaStatusStore: ObservableObject {
                 managementUsername = currentManagementCredentials?.username ?? ""
                 managementPassword = currentManagementCredentials?.password ?? ""
             }
-            if savedProvider == .healthchecks, let stored = try? keychain.load(for: Self.healthchecksKeychainKey) {
-                healthchecksAPIKey = stored.password
+            if savedProvider == .healthchecks {
+                loadHealthchecksKey()
             }
         }
 
@@ -179,7 +179,12 @@ final class UptimeKumaStatusStore: ObservableObject {
         if isLoading {
             return "Loading monitor statuses..."
         }
-        return "No monitors returned from /metrics."
+        if errorMessage != nil {
+            return "No monitors loaded."
+        }
+        return provider == .healthchecks
+            ? "No checks returned from Healthchecks.io."
+            : "No monitors returned from /metrics."
     }
 
     var hasConfiguration: Bool {
@@ -265,7 +270,11 @@ final class UptimeKumaStatusStore: ObservableObject {
         var warningMessage: String?
 
         if provider == .healthchecks {
-            nextCredentials = BasicAuthCredentials(username: "", password: apiKey)
+            if apiKey.isEmpty, let stored = reloadHealthchecksKey(), !stored.isEmpty {
+                nextCredentials = BasicAuthCredentials(username: "", password: stored)
+            } else {
+                nextCredentials = BasicAuthCredentials(username: "", password: apiKey)
+            }
         } else if configuration.connectionMode == .privateServer {
             if privateAuthMethod != .apiKey {
                 privateAuthMethod = .apiKey
@@ -379,13 +388,35 @@ final class UptimeKumaStatusStore: ObservableObject {
     private func saveHealthchecksKey() {
         let key = healthchecksAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
-            if let existing = try? keychain.load(for: Self.healthchecksKeychainKey) {
-                healthchecksAPIKey = existing.password
-            }
+            _ = reloadHealthchecksKey()
             return
         }
         healthchecksAPIKey = key
-        try? keychain.save(BasicAuthCredentials(username: "", password: key), for: Self.healthchecksKeychainKey)
+        do {
+            try keychain.save(BasicAuthCredentials(username: "", password: key), for: Self.healthchecksKeychainKey)
+        } catch {
+            appendLog("Healthchecks key keychain save failed: \(error.localizedDescription)")
+        }
+    }
+
+    @discardableResult
+    private func loadHealthchecksKey() -> Bool {
+        do {
+            if let stored = try keychain.load(for: Self.healthchecksKeychainKey) {
+                healthchecksAPIKey = stored.password
+            }
+            return true
+        } catch {
+            appendLog("Could not read Healthchecks key from keychain: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    @discardableResult
+    private func reloadHealthchecksKey() -> String? {
+        guard loadHealthchecksKey() else { return nil }
+        let key = healthchecksAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        return key.isEmpty ? nil : key
     }
 
     func useDemoServerForReview() {
@@ -413,8 +444,8 @@ final class UptimeKumaStatusStore: ObservableObject {
 
         do {
             if enabled {
-                try SMAppService.mainApp.register()
-                appendLog("Launch at login enabled")
+                try registerLaunchAtLogin()
+                reportDuplicateLaunchAtLoginCopies()
             } else {
                 try SMAppService.mainApp.unregister()
                 appendLog("Launch at login disabled")
@@ -422,6 +453,59 @@ final class UptimeKumaStatusStore: ObservableObject {
         } catch {
             errorMessage = "Could not update Launch at Login. Check Login Items permissions."
             appendLog("Launch at login update failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func registerLaunchAtLogin() throws {
+        do {
+            try SMAppService.mainApp.register()
+            appendLog("Launch at login enabled")
+            return
+        } catch let error as NSError where error.code == kSMErrorAlreadyRegistered {
+            return
+        }
+    }
+
+    private func reportDuplicateLaunchAtLoginCopies() {
+        guard #available(macOS 13.0, *) else { return }
+        let runningBundlePath = Bundle.main.bundleURL.standardizedFileURL.path
+        let bundleIdentifier = Bundle.main.bundleIdentifier
+        let queue = DispatchQueue(label: "uptimekuma.login-items", qos: .utility)
+        queue.async {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/sfltool")
+            process.arguments = ["dumpbtm"]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard let output = String(data: data, encoding: .utf8) else { return }
+
+            var stalePaths: [String] = []
+            var currentURL: String?
+            for line in output.split(whereSeparator: \.isNewline) {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if let range = trimmed.range(of: "URL: file://") {
+                    currentURL = String(trimmed[range.upperBound...])
+                        .removingPercentEncoding
+                        .map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+                } else if trimmed.hasPrefix("Bundle Identifier:"), let url = currentURL {
+                    let bundleID = trimmed.dropFirst("Bundle Identifier:".count).trimmingCharacters(in: .whitespaces)
+                    if bundleID == bundleIdentifier, url != runningBundlePath {
+                        stalePaths.append(url)
+                    }
+                    currentURL = nil
+                }
+            }
+
+            guard !stalePaths.isEmpty else { return }
+            for path in stalePaths {
+                Task { @MainActor [weak self] in
+                    self?.appendLog("Another copy of the app is also set to launch at login: \(path). Remove it in System Settings > General > Login Items.")
+                }
+            }
         }
     }
 
@@ -658,7 +742,7 @@ final class UptimeKumaStatusStore: ObservableObject {
 
     private func handleUnauthorized() {
         if provider == .healthchecks {
-            errorMessage = "Healthchecks.io rejected the API key. Use a key from Project Settings."
+            errorMessage = "Healthchecks.io rejected the API key. Check the key in Settings."
         } else if connectionMode == .publicStatusPage {
             errorMessage = "This endpoint requires authentication. Switch to Private mode."
         } else {
@@ -694,6 +778,11 @@ final class UptimeKumaStatusStore: ObservableObject {
 
         do {
             appendLog("Refresh start. mode=\(configuration.connectionMode.rawValue) host=\(configuration.savedBaseURL) slug=\(configuration.preferredStatusPageSlug ?? "n/a")")
+            if provider == .healthchecks, currentCredentials?.password.isEmpty != false,
+               let key = reloadHealthchecksKey()
+            {
+                currentCredentials = BasicAuthCredentials(username: "", password: key)
+            }
             let fetched = try await UptimeKumaClient.fetchMonitors(
                 baseURL: configuration.baseURL,
                 connectionMode: configuration.connectionMode,
@@ -713,7 +802,24 @@ final class UptimeKumaStatusStore: ObservableObject {
         } catch UptimeKumaError.unauthorized {
             guard expectedConfigurationVersion == configurationVersion else { return }
             monitors = []
+            let hasKey = currentCredentials?.password.isEmpty == false
             appendLog("Refresh unauthorized. authEnabled=\(authEnabled) hasCredentials=\(currentCredentials != nil)")
+            if provider == .healthchecks, !hasKey {
+                if let key = reloadHealthchecksKey() {
+                    appendLog("Healthchecks key was not loaded; retrying with stored key")
+                    currentCredentials = BasicAuthCredentials(username: "", password: key)
+                    await refresh(expectedConfigurationVersion: expectedConfigurationVersion)
+                    return
+                }
+                errorMessage = "No Healthchecks API key is loaded. Open Settings and enter your key."
+                appendLog("Unauthorized response without a key in memory; not reporting as rejected key")
+                return
+            }
+            if provider == .uptimeKuma, connectionMode == .privateServer, !hasKey {
+                errorMessage = "No API key is loaded. Open Settings and enter your key."
+                appendLog("Unauthorized response without a key in memory; not reporting as rejected key")
+                return
+            }
             handleUnauthorized()
         } catch UptimeKumaError.timedOut {
             guard expectedConfigurationVersion == configurationVersion else { return }
