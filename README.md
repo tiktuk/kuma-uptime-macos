@@ -12,7 +12,7 @@
 
 ![KumaUptime Screenshot](docs/demo.png)
 
-A lightweight **menu bar app for macOS** that lets you monitor your **[Uptime Kuma](https://github.com/louislam/uptime-kuma)** servers at a glance.
+A lightweight **menu bar app for macOS** that lets you monitor your **[Uptime Kuma](https://github.com/louislam/uptime-kuma)** servers or **[Healthchecks.io](https://healthchecks.io)** checks at a glance.
 
 KumaUptime runs quietly in the macOS menu bar and shows the current status of your monitors without needing to open a browser.
 
@@ -71,17 +71,25 @@ Download directly from the Mac App Store:
 ## Requirements
 
 - **macOS 14.6 or newer**
-- A running **[Uptime Kuma](https://github.com/louislam/uptime-kuma)** server
+- A running **[Uptime Kuma](https://github.com/louislam/uptime-kuma)** server, or a **[Healthchecks.io](https://healthchecks.io)** account
 
-KumaUptime works with both **private servers** and **public status pages**.
+KumaUptime works with both **private servers** and **public status pages**. Healthchecks.io is supported as an alternative monitor source.
 
 ---
 
 ## Connecting to your server
 
-Open **Settings** inside the app and choose your connection mode.
+Open **Settings** inside the app, choose **Uptime Kuma** or **Healthchecks.io** as the service, then fill in the fields below.
 
-### Private Mode (recommended)
+### Healthchecks.io
+
+Reads checks from `https://healthchecks.io` over HTTPS — no host URL needed.
+
+Required:
+
+- **Healthchecks API Key** (a read-only key from **Project Settings** is enough)
+
+### Uptime Kuma — Private Mode (recommended)
 
 Provides full functionality.
 
@@ -97,7 +105,7 @@ Optional:
 
 ---
 
-### Public Mode
+### Uptime Kuma — Public Mode
 
 Uses status page APIs provided by **Uptime Kuma**.
 
@@ -115,7 +123,7 @@ Public mode does **not allow authenticated actions**.
 
 ## Creating monitors from the app
 
-When using **Private Mode**, you can create monitors directly.
+When using **Uptime Kuma** in **Private Mode**, you can create monitors directly. Healthchecks.io is read-only.
 
 1. Open the menu bar popover
 2. Click the **+** button
@@ -130,10 +138,10 @@ Currently supported monitor type:
 
 ## Notifications
 
-The app can send macOS notifications when:
+The app can send macOS notifications when a monitor or Healthchecks.io check:
 
-- A monitor goes **down**
-- A monitor **recovers**
+- goes **down**
+- **recovers**
 
 Multiple events are grouped into a single notification to avoid spam.
 
