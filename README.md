@@ -56,6 +56,18 @@ Download directly from the Mac App Store:
 
 ---
 
+## Fork additions
+
+- **Healthchecks.io** as a monitor source
+- **Display name** shown in the popover header
+- **Show Count in Menu Bar** toggle
+- **Automatic retry** after connection errors (15s, with countdown) instead of pausing until Save
+- **Refresh on wake** and on network changes
+- **Reliable keychain loading** at startup
+- **Duplicate login item** detection for Launch at Login
+
+---
+
 ## Requirements
 
 - **macOS 14.6 or newer**
