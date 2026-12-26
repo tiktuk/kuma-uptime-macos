@@ -327,6 +327,9 @@ struct SettingsView: View {
             return "Connecting..."
         }
         if let error = store.errorMessage, !error.isEmpty {
+            if let retryCountdown = store.retryCountdown {
+                return "\(error) Retrying in \(retryCountdown)s..."
+            }
             return error
         }
         if !store.monitors.isEmpty {
