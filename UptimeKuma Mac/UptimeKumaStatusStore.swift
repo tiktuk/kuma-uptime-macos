@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import Network
@@ -31,6 +32,7 @@ final class UptimeKumaStatusStore: ObservableObject {
     @Published private(set) var monitors: [MonitorStatus] = []
     @Published private(set) var isLoading = false
     @Published private(set) var errorMessage: String?
+    @Published private(set) var retryCountdown: Int?
     @Published private(set) var lastUpdated: Date?
     @Published private(set) var debugLogLines: [String] = []
     @Published private(set) var downCountHistory: [Int] = []
@@ -53,6 +55,8 @@ final class UptimeKumaStatusStore: ObservableObject {
 
     private static let minPollingIntervalSeconds = 5
     private static let maxPollingIntervalSeconds = 300
+    private static let retryIntervalSeconds = 15
+    private static let timeoutMessage = "Connection timed out. Check host and network settings."
 
     private let defaults: UserDefaults
     private let keychain = CredentialsKeychainStore()
@@ -68,6 +72,8 @@ final class UptimeKumaStatusStore: ObservableObject {
     private var latestNetworkSatisfied = true
     private var latestOnWiFi = true
     private var hasReceivedNetworkPath = false
+    private var retryCountdownTask: Task<Void, Never>?
+    private var retrySecondsRemaining = 0
     private let pathMonitor = NWPathMonitor()
     private let pathMonitorQueue = DispatchQueue(label: "uptimekuma.path-monitor")
     private let logger = Logger(subsystem: "uptime.UptimeKuma-Mac", category: "store")
@@ -117,6 +123,7 @@ final class UptimeKumaStatusStore: ObservableObject {
 
         requestNotificationAuthorizationIfNeeded()
         startPathMonitor()
+        registerWakeObserver()
         if defaults.object(forKey: Keys.launchAtLogin) != nil {
             applyLaunchAtLoginSetting(launchAtLogin)
         } else {
@@ -131,6 +138,8 @@ final class UptimeKumaStatusStore: ObservableObject {
 
     deinit {
         pathMonitor.cancel()
+        retryCountdownTask?.cancel()
+        NotificationCenter.default.removeObserver(self, name: NSWorkspace.didWakeNotification, object: nil)
     }
 
     var menuLabel: String {
@@ -466,38 +475,90 @@ final class UptimeKumaStatusStore: ObservableObject {
 
     private func startPolling() {
         pollingTask?.cancel()
-
-        guard activeConfiguration != nil else {
-            monitors = []
-            errorMessage = nil
-            isLoading = false
-            lastUpdated = nil
-            downCountHistory = []
-            pingHistoryByMonitorID = [:]
-            activeRefreshCount = 0
-            lastKnownMonitorStateByID = [:]
-            hasLoadedInitialSnapshot = false
-            return
-        }
-
+        stopRetryCountdown()
         configurationVersion += 1
         let version = configurationVersion
 
-        pollingTask = Task {
-            await refresh(expectedConfigurationVersion: version)
-            guard !Task.isCancelled, version == configurationVersion, errorMessage == nil else {
-                return
-            }
+        guard activeConfiguration != nil else {
+            resetMonitorState()
+            return
+        }
 
+        pollingTask = Task {
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(Self.clampPollingInterval(pollingIntervalSeconds)))
                 await refresh(expectedConfigurationVersion: version)
-                guard errorMessage == nil else {
-                    appendLog("Polling paused due to error: \(errorMessage ?? "unknown")")
+                guard !Task.isCancelled, version == configurationVersion else { return }
+                let interval = retryDelaySeconds()
+                if errorMessage != nil {
+                    appendLog("Refresh failed; retrying in \(interval)s")
+                    startRetryCountdown(seconds: interval)
+                }
+                do {
+                    try await Task.sleep(for: .seconds(interval))
+                } catch {
                     return
                 }
             }
         }
+    }
+
+    private func retryDelaySeconds() -> Int {
+        let base = Self.clampPollingInterval(pollingIntervalSeconds)
+        return errorMessage == nil ? base : min(base, Self.retryIntervalSeconds)
+    }
+
+    private func resetMonitorState() {
+        monitors = []
+        errorMessage = nil
+        isLoading = false
+        lastUpdated = nil
+        downCountHistory = []
+        pingHistoryByMonitorID = [:]
+        activeRefreshCount = 0
+        lastKnownMonitorStateByID = [:]
+        hasLoadedInitialSnapshot = false
+    }
+
+    private func startRetryCountdown(seconds: Int) {
+        retryCountdownTask?.cancel()
+        retrySecondsRemaining = seconds
+        retryCountdown = seconds
+        retryCountdownTask = Task { [weak self] in
+            while let self, self.retrySecondsRemaining > 0, !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(1))
+                } catch {
+                    return
+                }
+                self.retrySecondsRemaining -= 1
+                self.retryCountdown = self.retrySecondsRemaining > 0 ? self.retrySecondsRemaining : nil
+            }
+        }
+    }
+
+    private func stopRetryCountdown() {
+        retryCountdownTask?.cancel()
+        retryCountdownTask = nil
+        retrySecondsRemaining = 0
+        retryCountdown = nil
+    }
+
+    private func registerWakeObserver() {
+        NotificationCenter.default.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleWake()
+            }
+        }
+    }
+
+    private func handleWake() {
+        guard activeConfiguration != nil else { return }
+        appendLog("System woke from sleep; refreshing now")
+        refreshNow()
     }
 
     private static func resolveConfiguration(
@@ -661,6 +722,7 @@ final class UptimeKumaStatusStore: ObservableObject {
             monitors = fetched
             lastUpdated = Date()
             errorMessage = nil
+            stopRetryCountdown()
             updateHistory(with: fetched)
             updateLastKnownMonitorStates(from: fetched)
             appendLog("Refresh success. monitors=\(fetched.count)")
@@ -671,7 +733,7 @@ final class UptimeKumaStatusStore: ObservableObject {
             handleUnauthorized()
         } catch UptimeKumaError.timedOut {
             guard expectedConfigurationVersion == configurationVersion else { return }
-            errorMessage = "Connection timed out. Check host and network settings."
+            errorMessage = Self.timeoutMessage
             appendLog("Refresh failed: timeout")
         } catch UptimeKumaError.networkUnavailable {
             guard expectedConfigurationVersion == configurationVersion else { return }
@@ -714,11 +776,20 @@ final class UptimeKumaStatusStore: ObservableObject {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let isSatisfied = path.status == .satisfied
             let isWiFi = path.usesInterfaceType(.wifi)
+            let interfaceNames = path.availableInterfaces.map(\.name)
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                let wasSatisfied = self.latestNetworkSatisfied
+                let wasWiFi = self.latestOnWiFi
+                let hadPath = self.hasReceivedNetworkPath
                 self.latestNetworkSatisfied = isSatisfied
                 self.latestOnWiFi = isWiFi
                 self.hasReceivedNetworkPath = true
+                guard hadPath, self.activeConfiguration != nil else { return }
+                if isSatisfied, (!wasSatisfied || wasWiFi != isWiFi) {
+                    self.appendLog("Network path changed (satisfied=\(isSatisfied) wifi=\(isWiFi) interfaces=\(interfaceNames.joined(separator: ","))); refreshing now")
+                    self.refreshNow()
+                }
             }
         }
         pathMonitor.start(queue: pathMonitorQueue)

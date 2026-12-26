@@ -14,9 +14,16 @@ struct ContentView: View {
             header
 
             if selectedMonitorID == nil, let errorMessage = store.errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                    if let retryCountdown = store.retryCountdown {
+                        Text("Retrying in \(retryCountdown)s...")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
 
             if isShowingAddMonitorAssistant {
