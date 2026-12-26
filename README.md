@@ -81,14 +81,6 @@ KumaUptime works with both **private servers** and **public status pages**. Heal
 
 Open **Settings** inside the app, choose **Uptime Kuma** or **Healthchecks.io** as the service, then fill in the fields below.
 
-### Healthchecks.io
-
-Reads checks from `https://healthchecks.io` over HTTPS — no host URL needed.
-
-Required:
-
-- **Healthchecks API Key** (a read-only key from **Project Settings** is enough)
-
 ### Uptime Kuma — Private Mode (recommended)
 
 Provides full functionality.
@@ -118,6 +110,16 @@ Optional:
 - Status page slug
 
 Public mode does **not allow authenticated actions**.
+
+---
+
+### Healthchecks.io
+
+Reads checks from `https://healthchecks.io` over HTTPS — no host URL needed.
+
+Required:
+
+- **Healthchecks API Key** (a read-only key from **Project Settings** is enough)
 
 ---
 
